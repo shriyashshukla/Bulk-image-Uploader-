@@ -3,14 +3,18 @@ import path from 'path';
 import sharp from 'sharp';
 import Art from '@/lib/models/Art';
 import { connectToDatabase } from '@/lib/db';
+import { uploadToS3, deleteFromS3 } from './s3-client';
 
 const UPLOADS_DIR = path.join(process.cwd(), 'public', 'uploads');
 const ORIGINAL_DIR = path.join(UPLOADS_DIR, 'original');
 const MEDIUM_DIR = path.join(UPLOADS_DIR, 'medium');
 const THUMB_DIR = path.join(UPLOADS_DIR, 'thumb');
 
-// Initialize directories if they do not exist
+const isS3Enabled = process.env.STORAGE_PROVIDER === 's3';
+
+// Initialize directories if they do not exist (only used for local storage)
 export function initUploadDirectories() {
+  if (isS3Enabled) return;
   [UPLOADS_DIR, ORIGINAL_DIR, MEDIUM_DIR, THUMB_DIR].forEach((dir) => {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
@@ -93,14 +97,11 @@ export interface ProcessedImage {
   fileSize: number;
 }
 
-// Process image buffers using sharp and write multi-resolutions to disk
+// Process image buffers using sharp and write multi-resolutions to disk or S3
 export async function processAndSaveImage(
   buffer: Buffer,
   filename: string
 ): Promise<ProcessedImage> {
-  // Auto-init paths
-  initUploadDirectories();
-
   // Validate
   const validation = validateImageBuffer(buffer, filename);
   if (!validation.isValid) {
@@ -113,51 +114,111 @@ export async function processAndSaveImage(
   const baseName = path.parse(filename).name.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase();
   const uniqueId = `${baseName}_${time}_${rand}`;
 
-  // 1. Save original image
-  const originalFileName = `${uniqueId}${validation.ext}`;
-  const originalFilePath = path.join(ORIGINAL_DIR, originalFileName);
-  await fs.promises.writeFile(originalFilePath, buffer);
-
-  // 2. Save medium WebP version (max width 1200px)
-  const mediumFileName = `${uniqueId}_medium.webp`;
-  const mediumFilePath = path.join(MEDIUM_DIR, mediumFileName);
-  await sharp(buffer)
-    .resize(1200, null, { withoutEnlargement: true })
-    .toFormat('webp', { quality: 80 })
-    .toFile(mediumFilePath);
-
-  // 3. Save thumbnail WebP version (max width 400px)
-  const thumbFileName = `${uniqueId}_thumb.webp`;
-  const thumbFilePath = path.join(THUMB_DIR, thumbFileName);
-  await sharp(buffer)
-    .resize(400, null, { withoutEnlargement: true })
-    .toFormat('webp', { quality: 80 })
-    .toFile(thumbFilePath);
-
-  // Return public relative urls
-  return {
-    originalUrl: `/uploads/original/${originalFileName}`,
-    imageUrl: `/uploads/medium/${mediumFileName}`,
-    thumbnailUrl: `/uploads/thumb/${thumbFileName}`,
-    fileSize: buffer.length
+  // Content type mapping
+  const mimeMap: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
   };
+  const originalContentType = mimeMap[validation.ext] || 'application/octet-stream';
+
+  if (isS3Enabled) {
+    // ----------------------------------------------------
+    // S3 STORAGE PIPELINE (In-Memory Processing & Upload)
+    // ----------------------------------------------------
+    
+    // 1. Process medium and thumb buffers in-memory using Sharp
+    const mediumBuffer = await sharp(buffer)
+      .resize(1200, null, { withoutEnlargement: true })
+      .toFormat('webp', { quality: 80 })
+      .toBuffer();
+
+    const thumbBuffer = await sharp(buffer)
+      .resize(400, null, { withoutEnlargement: true })
+      .toFormat('webp', { quality: 80 })
+      .toBuffer();
+
+    // 2. Perform parallel cloud uploads
+    const originalFileName = `original/${uniqueId}${validation.ext}`;
+    const mediumFileName = `medium/${uniqueId}_medium.webp`;
+    const thumbFileName = `thumb/${uniqueId}_thumb.webp`;
+
+    const [originalUrl, imageUrl, thumbnailUrl] = await Promise.all([
+      uploadToS3(buffer, originalFileName, originalContentType),
+      uploadToS3(mediumBuffer, mediumFileName, 'image/webp'),
+      uploadToS3(thumbBuffer, thumbFileName, 'image/webp'),
+    ]);
+
+    return {
+      originalUrl,
+      imageUrl,
+      thumbnailUrl,
+      fileSize: buffer.length
+    };
+  } else {
+    // ----------------------------------------------------
+    // LOCAL STORAGE PIPELINE (Disk writes for local dev)
+    // ----------------------------------------------------
+    initUploadDirectories();
+
+    // 1. Save original image
+    const originalFileName = `${uniqueId}${validation.ext}`;
+    const originalFilePath = path.join(ORIGINAL_DIR, originalFileName);
+    await fs.promises.writeFile(originalFilePath, buffer);
+
+    // 2. Save medium WebP version (max width 1200px)
+    const mediumFileName = `${uniqueId}_medium.webp`;
+    const mediumFilePath = path.join(MEDIUM_DIR, mediumFileName);
+    await sharp(buffer)
+      .resize(1200, null, { withoutEnlargement: true })
+      .toFormat('webp', { quality: 80 })
+      .toFile(mediumFilePath);
+
+    // 3. Save thumbnail WebP version (max width 400px)
+    const thumbFileName = `${uniqueId}_thumb.webp`;
+    const thumbFilePath = path.join(THUMB_DIR, thumbFileName);
+    await sharp(buffer)
+      .resize(400, null, { withoutEnlargement: true })
+      .toFormat('webp', { quality: 80 })
+      .toFile(thumbFilePath);
+
+    // Return public relative urls
+    return {
+      originalUrl: `/uploads/original/${originalFileName}`,
+      imageUrl: `/uploads/medium/${mediumFileName}`,
+      thumbnailUrl: `/uploads/thumb/${thumbFileName}`,
+      fileSize: buffer.length
+    };
+  }
 }
 
-// Delete image files from disk
+// Delete image files from disk or cloud
 export async function deleteImageFiles(originalUrl: string, imageUrl: string, thumbnailUrl: string) {
-  const pathsToDelete = [
-    path.join(process.cwd(), 'public', originalUrl),
-    path.join(process.cwd(), 'public', imageUrl),
-    path.join(process.cwd(), 'public', thumbnailUrl),
-  ];
+  if (isS3Enabled) {
+    // Parallel S3 deletions
+    await Promise.all([
+      deleteFromS3(originalUrl),
+      deleteFromS3(imageUrl),
+      deleteFromS3(thumbnailUrl),
+    ]);
+  } else {
+    // Local disk cleanup
+    const pathsToDelete = [
+      path.join(process.cwd(), 'public', originalUrl),
+      path.join(process.cwd(), 'public', imageUrl),
+      path.join(process.cwd(), 'public', thumbnailUrl),
+    ];
 
-  for (const filePath of pathsToDelete) {
-    try {
-      if (fs.existsSync(filePath)) {
-        await fs.promises.unlink(filePath);
+    for (const filePath of pathsToDelete) {
+      try {
+        if (fs.existsSync(filePath)) {
+          await fs.promises.unlink(filePath);
+        }
+      } catch (err) {
+        console.error(`Failed to delete file: ${filePath}`, err);
       }
-    } catch (err) {
-      console.error(`Failed to delete file: ${filePath}`, err);
     }
   }
 }
+
