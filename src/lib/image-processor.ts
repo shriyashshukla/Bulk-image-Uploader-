@@ -3,14 +3,21 @@ import path from 'path';
 import sharp from 'sharp';
 import Art from '@/lib/models/Art';
 import { connectToDatabase } from '@/lib/db';
-import { uploadToS3, deleteFromS3 } from './s3-client';
+import { uploadToS3, deleteFromS3, isS3Configured } from './s3-client';
 
 const UPLOADS_DIR = path.join(process.cwd(), 'public', 'uploads');
 const ORIGINAL_DIR = path.join(UPLOADS_DIR, 'original');
 const MEDIUM_DIR = path.join(UPLOADS_DIR, 'medium');
 const THUMB_DIR = path.join(UPLOADS_DIR, 'thumb');
 
-const isS3Enabled = process.env.STORAGE_PROVIDER === 's3';
+// Determine if S3 is enabled and valid credentials are set
+const isS3Enabled = process.env.STORAGE_PROVIDER === 's3' && isS3Configured();
+
+if (process.env.STORAGE_PROVIDER === 's3' && !isS3Enabled) {
+  console.warn(
+    '⚠️ STORAGE_PROVIDER is set to "s3", but AWS credentials are not configured or are placeholder values. Falling back to local storage.'
+  );
+}
 
 // Initialize directories if they do not exist (only used for local storage)
 export function initUploadDirectories() {
@@ -21,6 +28,7 @@ export function initUploadDirectories() {
     }
   });
 }
+
 
 // Generate clean title from filename
 export function generateTitle(filename: string): string {
