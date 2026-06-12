@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useMemo } from 'react';
 import { X, CheckCircle, AlertTriangle, Info } from 'lucide-react';
 
 export interface Toast {
@@ -45,8 +45,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const error = useCallback((message: string, title?: string) => addToast(message, 'error', title), [addToast]);
   const info = useCallback((message: string, title?: string) => addToast(message, 'info', title), [addToast]);
 
+  // Memoize context value to prevent unnecessary re-renders of consumer components
+  const contextValue = useMemo(() => ({ toast: addToast, success, error, info }), [addToast, success, error, info]);
+
   return (
-    <ToastContext.Provider value={{ toast: addToast, success, error, info }}>
+    <ToastContext.Provider value={contextValue}>
       {children}
       {/* Toast floating overlay container */}
       <div className="fixed bottom-5 right-5 z-[9999] flex flex-col gap-3 w-full max-w-sm pointer-events-none">

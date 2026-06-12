@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   UploadCloud,
   Trash2,
@@ -30,12 +30,17 @@ export default function ImageUploader() {
   const MAX_FILE_SIZE = 5 * 1024 * 1024;
   const ALLOWED_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
 
-  // Load uploaded images from database on mount
-  useEffect(() => {
-    fetchImages();
+  const showError = useCallback((msg: string) => {
+    setErrorMessage(msg);
+    setTimeout(() => setErrorMessage(null), 6000);
   }, []);
 
-  const fetchImages = async () => {
+  const showSuccess = useCallback((msg: string) => {
+    setSuccessMessage(msg);
+    setTimeout(() => setSuccessMessage(null), 5000);
+  }, []);
+
+  const fetchImages = useCallback(async () => {
     try {
       const res = await fetch('/api/upload');
       const data = await res.json();
@@ -46,17 +51,12 @@ export default function ImageUploader() {
       console.error('Failed to load gallery:', err);
       showError('Failed to fetch existing images from database.');
     }
-  };
+  }, [showError]);
 
-  const showError = (msg: string) => {
-    setErrorMessage(msg);
-    setTimeout(() => setErrorMessage(null), 6000);
-  };
-
-  const showSuccess = (msg: string) => {
-    setSuccessMessage(msg);
-    setTimeout(() => setSuccessMessage(null), 5000);
-  };
+  // Load uploaded images from database on mount
+  useEffect(() => {
+    fetchImages();
+  }, [fetchImages]);
 
   // Drag and Drop Handling
   const handleDrag = (e: React.DragEvent) => {

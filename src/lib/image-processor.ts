@@ -5,7 +5,9 @@ import Art from '@/lib/models/Art';
 import { connectToDatabase } from '@/lib/db';
 import { uploadToS3, deleteFromS3, isS3Configured } from './s3-client';
 
-const UPLOADS_DIR = path.join(process.cwd(), 'public', 'uploads');
+const LOCAL_UPLOADS_ROOT =
+  process.env.LOCAL_UPLOADS_DIR || path.join(process.cwd(), '.local-uploads');
+const UPLOADS_DIR = path.join(LOCAL_UPLOADS_ROOT, 'uploads');
 const ORIGINAL_DIR = path.join(UPLOADS_DIR, 'original');
 const MEDIUM_DIR = path.join(UPLOADS_DIR, 'medium');
 const THUMB_DIR = path.join(UPLOADS_DIR, 'thumb');
@@ -212,11 +214,14 @@ export async function deleteImageFiles(originalUrl: string, imageUrl: string, th
     ]);
   } else {
     // Local disk cleanup
-    const pathsToDelete = [
-      path.join(process.cwd(), 'public', originalUrl),
-      path.join(process.cwd(), 'public', imageUrl),
-      path.join(process.cwd(), 'public', thumbnailUrl),
-    ];
+    const urlsToDelete = [originalUrl, imageUrl, thumbnailUrl];
+    const pathsToDelete = urlsToDelete.flatMap((url) => {
+      const relativePath = url.replace(/^\/+/, '');
+      return [
+        path.join(LOCAL_UPLOADS_ROOT, relativePath),
+        path.join(process.cwd(), 'public', relativePath),
+      ];
+    });
 
     for (const filePath of pathsToDelete) {
       try {
@@ -229,4 +234,3 @@ export async function deleteImageFiles(originalUrl: string, imageUrl: string, th
     }
   }
 }
-
